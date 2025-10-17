@@ -1,0 +1,216 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+# Юзербот Telegram — by Mitoshka Edition
+# Работает в Pydroid3 / Termux / Railway
+# Требуется: pip install telethon
+
+from telethon import TelegramClient, events
+from telethon.tl.functions.photos import GetUserPhotosRequest, UploadProfilePhotoRequest, DeletePhotosRequest
+import asyncio, os, io, json, shutil, time as t
+from datetime import datetime, time as dtime
+
+# ========= НАСТРОЙКИ =========
+api_id = 27598273
+api_hash = "89055e1ca69af2349bde3926ed25b4d6"
+SESSION_NAME = "userbot"
+OWNER_ID = 7779099776  # ВСТАВЬ СВОЙ ID (узнаешь через @userinfobot)
+OWNER_NAME = "Mitoshka"
+BACKUP_DST = "/storage/emulated/0/userbot_backup.session"
+
+client = TelegramClient(SESSION_NAME, api_id, api_hash)
+
+RP_FILE = "rp_commands.json"
+if os.path.exists(RP_FILE):
+    with open(RP_FILE, "r", encoding="utf-8") as f:
+        rp_commands = json.load(f)
+else:
+    rp_commands = {}
+
+allowed_users = set()  # пользователи, кому разрешено использовать RP
+prefix = "!"
+auto_reply_text = None
+active_timers = {}
+replied_night = {}
+
+# ========= УТИЛИТЫ =========
+def current_night_id():
+    now = datetime.now()
+    tnow = now.time()
+    if tnow >= dtime(21, 0) or tnow <= dtime(7, 0):
+        return now.date().toordinal() - (1 if tnow <= dtime(7, 0) else 0)
+    return now.date().toordinal()
+
+async def backup_session():
+    while True:
+        try:
+            src = f"{SESSION_NAME}.session"
+            if os.path.exists(src):
+                shutil.copy(src, BACKUP_DST)
+                print(f"💾 Сессия сохранена в {BACKUP_DST}")
+        except Exception as e:
+            print("Ошибка бэкапа:", e)
+        await asyncio.sleep(600)
+
+def starts_with_cmd(text, cmd):
+    return text.strip().lower().startswith((prefix + cmd).lower())
+
+def get_cmd_args(text, cmd):
+    t_ = text.strip()
+    h_ = prefix + cmd
+    return t_[len(h_):].strip() if t_.lower().startswith(h_.lower()) else ""
+
+def save_rp():
+    with open(RP_FILE, "w", encoding="utf-8") as f:
+        json.dump(rp_commands, f, ensure_ascii=False, indent=2)
+
+# ========= КОМАНДЫ =========
+
+@client.on(events.NewMessage)
+async def main_handler(event):
+    text = (event.raw_text or "").strip()
+    if not text:
+        return
+
+    # --- PING ---
+    if starts_with_cmd(text, "ping"):
+        start = t.time()
+        msg = await event.respond("🏓 Пинг...")
+        end = t.time()
+        await msg.edit(f"🏓 Понг! `{int((end - start)*1000)}ms`")
+        return
+
+    # --- HELP ---
+    if starts_with_cmd(text, "help"):
+        txt = (
+            f"🤖 Команды юзербота:\n"
+            f"Префикс: `{prefix}`\n\n"
+            "⚙️ Системные:\n"
+            "`ping`, `help`, `me [@user]`, `setpfp`, `delpfp`\n"
+            "`setreply` — установить автоответ\n"
+            "`timeb <мин> <текст>` — таймер\n"
+            "`stoptime` — стоп таймер\n"
+            "`spam <число> <текст>` — спам (1–50)\n\n"
+            "🎭 RP:\n"
+            "`addrp <имя> <эмодзи|действие|>` — добавить RP (владелец)\n"
+            "`delrp <имя>` — удалить RP\n"
+            "`rplist` — список RP\n"
+            "`useraccept` — дать/забрать доступ RP (в ответ)\n\n"
+            "Используй RP в ответ: `обнять`, `поцеловать`, и т.п."
+        )
+        await event.respond(txt)
+        return
+
+    # --- ME ---
+    if starts_with_cmd(text, "me"):
+        args = get_cmd_args(text, "me")
+        user = await (await event.get_reply_message()).get_sender() if event.is_reply else await client.get_me()
+        info = f"👤 Имя: {user.first_name}\n🆔 ID: `{user.id}`\n🌐 tg://user?id={user.id}"
+        await event.respond(info)
+        return
+
+    # --- SPAM ---
+    if starts_with_cmd(text, "spam"):
+        args = get_cmd_args(text, "spam").split(maxsplit=1)
+        if len(args) < 2: return await event.reply("Использование: spam <число> <текст>")
+        count, msg = int(args[0]), args[1]
+        if count > 50: return await event.reply("Макс. 50 сообщений")
+        for _ in range(count):
+            await event.respond(msg)
+            await asyncio.sleep(0.3)
+        return
+
+    # --- SETREPLY ---
+    if starts_with_cmd(text, "setreply") and event.sender_id == OWNER_ID:
+        args = get_cmd_args(text, "setreply")
+        if args:
+            global auto_reply_text
+            auto_reply_text = args
+            await event.respond(f"✅ Автоответ обновлён:\n{auto_reply_text}")
+        return
+
+    # --- ADDRP ---
+    if starts_with_cmd(text, "addrp") and event.sender_id == OWNER_ID:
+        args = get_cmd_args(text, "addrp").split(maxsplit=1)
+        if len(args) < 2: return await event.reply("Использование: addrp <имя> <эмодзи|действие|>")
+        name, payload = args[0].lower(), args[1]
+        if "|" not in payload: return await event.reply("Формат: эмодзи|действие|")
+        emoji, action = [x.strip() for x in payload.split("|", 1)]
+        rp_commands[name] = f"{emoji} | {{sender}} {action} {{receiver}} |"
+        save_rp()
+        await event.respond(f"✅ RP '{name}' добавлена.")
+        return
+
+    # --- DELRP ---
+    if starts_with_cmd(text, "delrp") and event.sender_id == OWNER_ID:
+        name = get_cmd_args(text, "delrp").strip().lower()
+        if name in rp_commands:
+            del rp_commands[name]
+            save_rp()
+            await event.respond(f"🗑 RP '{name}' удалена.")
+        return
+
+    # --- RPLIST ---
+    if starts_with_cmd(text, "rplist"):
+        if not rp_commands:
+            await event.respond("📭 RP нет.")
+        else:
+            msg = "\n".join([f"• {k} → {v}" for k, v in rp_commands.items()])
+            await event.respond("🎭 RP:\n" + msg)
+        return
+
+    # --- USERACCEPT ---
+    if starts_with_cmd(text, "useraccept"):
+        if not event.is_reply: return await event.reply("Ответь на сообщение пользователя.")
+        reply = await event.get_reply_message()
+        uid = reply.sender_id
+        if uid in allowed_users:
+            allowed_users.remove(uid)
+            await event.respond(f"🚫 Пользователь {reply.sender.first_name} лишён RP.")
+        else:
+            allowed_users.add(uid)
+            await event.respond(f"✅ Пользователь {reply.sender.first_name} теперь может использовать RP.")
+        return
+
+# --- RP выполнение ---
+@client.on(events.NewMessage)
+async def rp_action(event):
+    txt = (event.raw_text or "").strip().lower()
+    if txt in rp_commands and event.is_reply:
+        if event.sender_id not in allowed_users and event.sender_id != OWNER_ID:
+            return  # нет разрешения
+        reply = await event.get_reply_message()
+        s = await event.get_sender()
+        r = await reply.get_sender()
+        template = rp_commands[txt]
+        msg = template.format(sender=s.first_name, receiver=r.first_name)
+        await event.respond(msg)
+
+# --- Автоответчик ---
+@client.on(events.NewMessage(incoming=True))
+async def auto_reply(event):
+    if not event.is_private or event.out: return
+    now = datetime.now().time()
+    if not (now >= dtime(21, 0) or now <= dtime(7, 0)):
+        replied_night.clear()
+        return
+    sender = await event.get_sender()
+    nid = current_night_id()
+    if replied_night.get(sender.id) == nid: return
+    replied_night[sender.id] = nid
+    left_time = datetime.now().strftime("%H:%M")
+    text = auto_reply_text or (
+        f"✋ Сейчас я в AFK режиме\n"
+        f"👤 Был в сети: {left_time}\n"
+        f"⏰️ Ушел по причине: 💤"
+    )
+    await event.reply(text)
+
+# --- Запуск ---
+async def main():
+    print("✅ Юзербот запущен.")
+    asyncio.create_task(backup_session())
+    await client.run_until_disconnected()
+
+if __name__ == "__main__":
+    with client:
+        client.loop.rдun_until_complete(main())
